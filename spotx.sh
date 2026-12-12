@@ -34,6 +34,14 @@ runtime_state_init() {
 }
 runtime_state_init
 
+buildMode=''
+if [[ -n "${SPOTX_BUILD_MODE:-}" ]]; then
+  buildMode='true'
+  nonInteractive='true'
+  unset installPath forceVer clientVer versionFailed unknownVer legacyMac installClient installMac \
+    notInstalled interactiveRequested uninstallSpotx
+fi
+
 show_help() {
   echo -e \
 "Options:
@@ -58,7 +66,16 @@ show_help() {
 --stable               : use with '--installdeb' for stable branch [Linux]
 --uninstall            : uninstall SpotX-Bash
 -v, --version          : print SpotX-Bash version
+
+SPOTX_BUILD_MODE=true bash spotx.sh -P <staged-client-directory> [patch options]
+  Patch a writable, unpacked client without installing it or signing it.
+  See the README for the staged directory layout and supported options.
 "
+}
+
+build_option_error() {
+  printf "%bError:%b '%s' cannot be used in SPOTX_BUILD_MODE.\n" "${red}" "${clr}" "$1" >&2
+  exit 1
 }
 
 latestA_X=$(printf "%s" \
@@ -104,6 +121,19 @@ rollbackA_A=$(printf "%s" \
 
 unsupportedInstallOption=''
 while getopts ':BcdefF:hilopP:SvV-:' flag; do
+  if [[ -n "${buildMode}" ]]; then
+    # Check before platform-specific options can be ignored by the installer.
+    case "${flag}" in
+      B | d | e | F | h | l | o | p | P | S | \? | :) ;;
+      -)
+        case "${OPTARG}" in
+          blockupdates | debug | devmode | hide | lyricsbg | nocolor | noninteractive | noexp | oldui | premium | skipcodesign) ;;
+          *) build_option_error "--${OPTARG}" ;;
+        esac
+        ;;
+      *) build_option_error "-${flag}" ;;
+    esac
+  fi
   case "${flag}" in
     -)
       case "${OPTARG}" in
@@ -144,7 +174,14 @@ while getopts ':BcdefF:hilopP:SvV-:' flag; do
     l) lyricsBg='true' ;;
     o) oldUi='true' ;;
     p) paidPremium='true' ;;
-    P) p="${OPTARG}"; installPath="${p}"; installOutput=$(echo "${installPath}" | perl -pe 's|^$ENV{HOME}|~|') ;;
+    P)
+      if [[ -n "${buildMode}" && -n "${installPath+x}" ]]; then
+        printf '%s\n' "Error: Specify '-P' only once in SPOTX_BUILD_MODE." >&2
+        exit 1
+      fi
+      installPath="${OPTARG}"
+      [[ -n "${buildMode}" ]] || installOutput=$(echo "${installPath}" | perl -pe 's|^$ENV{HOME}|~|')
+      ;;
     S) [[ "${platformType}" == "macOS" ]] && skipCodesign='true' ;;
     v) verPrint='true' ;;
     V) echo -e "${red}Error:${clr} '-V' is no longer supported. Use '--installmac' for latest or '--rollback' for previous build.\n" >&2; exit 1 ;;
@@ -165,6 +202,10 @@ done
   echo -e "${red}Error:${clr} '--interactive' and '--noninteractive' cannot be used together.\n" >&2
   exit 1
 }
+[[ -z "${buildMode}" || -n "${installPath}" ]] || {
+  printf '%s\n' "Error: SPOTX_BUILD_MODE requires '-P <staged-client-directory>'." >&2
+  exit 1
+}
 
 gVer=$(echo "==QP9EkW0VzUS5kUVFlRKFDT1x2VZRXOplld41WW2dmMjhmSVxUWSNjY35UMMNnRXFmas1mWtlTVMllUzI2dOFDT0ljMZVXSXR2bShVYulTeMZTTINGMShUY" | rev | base64 --decode | base64 --decode)
 sxbVer=$(echo ${buildVer} | perl -ne '/(.*)\./ && print "$1"')
@@ -177,13 +218,17 @@ verCk=$(printf "%s" \
 ver() { echo "$@" | perl -lane 'printf "%d%03d%04d%05d\n", split(/\./, $_), (0)x4'; }
 ver_check() {
   local sxbLive
-  [[ "${SPOTX_BUILD_MODE}" ]] && sxbLive="${buildVer}" || sxbLive=$(
+  sxbLive=$(
     set -o pipefail
     curl -q -fsL --max-time 3 "${gVer}" 2>/dev/null | perl -ne 'print $1 if /(\d+\.\d+\.\d+\.\d+\.g[0-9a-f]+)/ && !$seen++'
   ) || return 0
   [[ -n "${sxbLive}" ]] && (($(ver "${sxbVer}") > $(ver "1.1.0.0") && $(ver "${sxbVer}") < $(ver "${sxbLive}"))) && echo -e "$(eval echo "${verCk}")"
 }
-[[ "${verPrint}" ]] && { echo -e "SpotX-Bash version ${sxbVer}\n"; ver_check; exit 0; }
+[[ -z "${buildMode}" && -n "${verPrint}" ]] && {
+  echo -e "SpotX-Bash version ${sxbVer}\n"
+  ver_check
+  exit 0
+}
 
 echo
 echo "████╗███╗  ███╗ █████╗█╗  █╗  ███╗  ██╗ ████╗█╗ █╗"
@@ -193,7 +238,7 @@ echo "╚══█║█╔═╝ █║  █║  █║   █╔█╗╚═╝
 echo "████║█║   ╚███╔╝  █║  █╔╝ █╗  ███╔╝█║ █║████║█║ █║"
 echo "╚═══╝╚╝    ╚══╝   ╚╝  ╚╝  ╚╝  ╚══╝ ╚╝ ╚╝╚═══╝╚╝ ╚╝"
 echo 
-[[ "${logoVar}" ]] && exit 0
+[[ -z "${buildMode}" && -n "${logoVar}" ]] && exit 0
 
 command -v unzip >/dev/null || { echo -e "\n${red}Error:${clr} unzip command not found.\nInstall unzip on your system then try again.\n" >&2; exit 1; }
 command -v zip >/dev/null || { echo -e "\n${red}Error:${clr} zip command not found.\nInstall zip on your system then try again.\n" >&2; exit 1; }
@@ -264,7 +309,6 @@ macos_set_path() {
 }
 
 macos_autoupdate_check() {
-  [[ "${SPOTX_BUILD_MODE}" ]] && return 0
   local autoupdatePath="${1:-${HOME}/Library/Application Support/Spotify/PersistentCache/Update}" contents
   [[ -d "${autoupdatePath}" ]] || return 0
   contents=$(ls -A "${autoupdatePath}" 2>&1) || { printf '%s\n' "${contents}" >&2; return 1; }
@@ -337,12 +381,16 @@ macos_prepare() {
   [[ "${installMac}" ]] && installClient='true' && downloadVer="${versionVar%%.g*}"
   [[ "${downloadVer}" ]] && (($(ver "${downloadVer}") < $(ver "1.1.59.710"))) && { echo -e "${red}Error:${clr} ${downloadVer} not supported by SpotX-Bash\n" >&2; exit 1; }
   [[ "${debug}" ]] && echo -e "${green}Debug:${clr} Install directory: ${installOutput}\n"
+  macos_set_client_paths
+  cachePath="${HOME}/Library/Caches/com.spotify.client"
+  [[ -n "${skipCodesign}" ]] && echo -e "${yellow}Warning:${clr} Codesigning has been skipped.\n" >&2 || true
+}
+
+macos_set_client_paths() {
   appPath="${installPath}/Spotify.app"
   appBinary="${appPath}/Contents/MacOS/Spotify"
   appBak="${appBinary}.bak"
-  cachePath="${HOME}/Library/Caches/com.spotify.client"
   xpuiPath="${appPath}/Contents/Resources/Apps"
-  [[ "${skipCodesign}" ]] && echo -e "${yellow}Warning:${clr} Codesigning has been skipped.\n" >&2 || true
 }
 
 linux_client_variant() {
@@ -501,17 +549,21 @@ linux_set_path() {
 linux_prepare() {
   archVar="x86_64"
   linux_set_path
-  appPath="${installPath}"
-  appBinary="${appPath}/spotify"
-  appBak="${appBinary}.bak"
-  snapshotBinary="${appPath}/v8_context_snapshot.bin"
-  xpuiPath="${appPath}/Apps"
+  linux_set_client_paths
   [[ "${debug}" ]] && echo -e "${green}Debug:${clr} $(cat /etc/*release | grep PRETTY_NAME | cut -d '"' -f2)"
   [[ "${debug}" ]] && echo -e "${green}Debug:${clr} $(uname -m) detected"
   [[ "${debug}" ]] && command -v apt >/dev/null && echo -e "${green}Debug:${clr} APT detected"
   [[ "${debug}" ]] && command -v flatpak >/dev/null && echo -e "${green}Debug:${clr} flatpak detected"
   [[ "${debug}" ]] && command -v snap >/dev/null && echo -e "${green}Debug:${clr} snap detected"
   [[ "${debug}" ]] && { [[ "${cachePath}" ]] && { cacheOutput=$(echo "${cachePath}" | perl -pe 's|^$ENV{HOME}|~|'); echo -e "${green}Debug:${clr} Cache directory: ${cacheOutput}\n"; } || echo; }
+}
+
+linux_set_client_paths() {
+  appPath="${installPath}"
+  appBinary="${appPath}/spotify"
+  appBak="${appBinary}.bak"
+  snapshotBinary="${appPath}/v8_context_snapshot.bin"
+  xpuiPath="${appPath}/Apps"
 }
 
 existing_client_ver() {
@@ -522,7 +574,7 @@ existing_client_ver() {
       detectedClientVer=$(defaults read "${appPath}/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null | \
         perl -ne '/^(1(?:\.[0-9]+){3})(?:\.g[0-9a-f]+)?\s*$/ && print $1')
     }
-  elif [[ -z "${SPOTX_BUILD_MODE}" ]]; then
+  else
     if [[ "${flatpakClient}" ]]; then
       deployment=$(flatpak info --show-location com.spotify.Client 2>/dev/null) &&
         ( linux_resolve_client_path "${deployment}" 'true' && [[ "${installPath}" -ef "${appPath}" ]] ) &&
@@ -561,8 +613,7 @@ client_version_output() {
   }
 }
 
-run_prepare() {
-  [[ "${platformType}" == "macOS" ]] && macos_prepare || linux_prepare
+xpui_set_paths() {
   xpuiBak="${xpuiPath}/xpui.bak"
   xpuiDir="${xpuiPath}/xpui"
   xpuiSpa="${xpuiPath}/xpui.spa"
@@ -576,6 +627,15 @@ run_prepare() {
   xpuiJs="${xpuiDir}/xpui.js"
   xpuiRoutesSearchJs="${xpuiDir}/xpui-routes-search.js"
   xpuiSnapshotJs="${xpuiDir}/xpui-snapshot.js"
+}
+
+run_prepare() {
+  if [[ "${platformType}" == macOS ]]; then
+    macos_prepare
+  else
+    linux_prepare
+  fi
+  xpui_set_paths
   client_lock_acquire || exit 1
   existing_client_ver
   [[ "${platformType}" == "macOS" && "${legacyMac}" && -z "${uninstallSpotx}" ]] && client_check_version
@@ -585,7 +645,6 @@ run_prepare() {
 }
 
 stop_client() {
-  [[ "${SPOTX_BUILD_MODE}" ]] && return 0
   perl -MCwd=abs_path -MFile::Basename=basename,dirname -MErrno=ESRCH -e '
     use strict;
     use warnings;
@@ -801,7 +860,6 @@ macos_source_fingerprint() {
 }
 
 macos_recovery_begin() {
-  [[ "${SPOTX_BUILD_MODE}" ]] && return 0
   client_lock_acquire || return 1
   macRecoveryTarget="${macInstallTarget:-${appPath}}"
   macRecoveryFingerprint=$(macos_source_fingerprint) || return 1
@@ -953,10 +1011,9 @@ macos_permission_retry() {
 
 macos_check_write_access() {
   local dir error owner=''
-  local checkDirs=("${xpuiPath}" "${appBinary%/*}")
-  [[ "${SPOTX_BUILD_MODE}" ]] || checkDirs+=("${appPath%/*}")
+  local checkDirs=("${xpuiPath}" "${appBinary%/*}" "${appPath%/*}")
   client_check_paths "${appPath}" "${appBinary}" "${xpuiSpa}" "${appBak}" "${xpuiBak}" "${xpuiBak}.info" || exit 1
-  [[ "${SPOTX_BUILD_MODE}" ]] || { owner=$(macos_check_bundle_links "${appPath}" ownership) || exit 1; }
+  owner=$(macos_check_bundle_links "${appPath}" ownership) || exit 1
   macos_check_file_flags "${appPath}" "${xpuiPath}" "${appBinary%/*}" \
     "${xpuiSpa}" "${appBinary}" "${xpuiBak}" "${appBak}" "${xpuiBak}.info" || exit 1
   for dir in "${checkDirs[@]}"; do
@@ -999,7 +1056,7 @@ check_write_permission() {
     return 0
   }
   client_check_paths "${appPath}" "${appBinary}" "${xpuiSpa}" "${appBak}" "${xpuiBak}" "${xpuiBak}.info" || exit 1
-  [[ "${platformType}" == "Linux" && -z "${SPOTX_BUILD_MODE}" ]] && ((EUID == 0)) && {
+  [[ "${platformType}" == "Linux" ]] && ((EUID == 0)) && {
     stagedInstall='true'
     protectedInstall='true'
   }
@@ -1040,19 +1097,7 @@ protected_stage_prepare() {
   appBinary="${appPath}/spotify"
   appBak="${appBinary}.bak"
   xpuiPath="${appPath}/Apps"
-  xpuiBak="${xpuiPath}/xpui.bak"
-  xpuiDir="${xpuiPath}/xpui"
-  xpuiSpa="${xpuiPath}/xpui.spa"
-  dwpPanelSectionJs="${xpuiDir}/dwp-panel-section.js"
-  homeHptoJs="${xpuiDir}/home-hpto.js"
-  homeV2Js="${xpuiDir}/home-v2.js"
-  indexHtml="${xpuiDir}/index.html"
-  vendorXpuiJs="${xpuiDir}/vendor~xpui.js"
-  xpuiCss="${xpuiDir}/xpui.css"
-  xpuiDesktopModalsJs="${xpuiDir}/xpui-desktop-modals.js"
-  xpuiJs="${xpuiDir}/xpui.js"
-  xpuiRoutesSearchJs="${xpuiDir}/xpui-routes-search.js"
-  xpuiSnapshotJs="${xpuiDir}/xpui-snapshot.js"
+  xpui_set_paths
   mkdir -p "${xpuiPath}" || exit 1
   [[ "${uninstallSpotx}" && ! -f "${targetAppBinary}" ]] || {
     protected_stage_copy "${targetAppBinary}" "${appBinary}" || exit 1
@@ -1060,6 +1105,7 @@ protected_stage_prepare() {
   [[ "${uninstallSpotx}" && ! -f "${targetXpuiSpa}" ]] || {
     protected_stage_copy "${targetXpuiSpa}" "${xpuiSpa}" || exit 1
   }
+  [[ -n "${buildMode}" ]] && return 0
   [[ ! -f "${targetAppBak}" ]] || {
     protected_stage_copy "${targetAppBak}" "${appBak}" || exit 1
   }
@@ -1138,9 +1184,11 @@ protected_commit() (
     [[ "${committing}" && -z "${committed}" ]] && {
       protected_restore_destination "${appRollback}" "${targetAppBinary}" "${appExisted}" || appRollback=''
       protected_restore_destination "${spaRollback}" "${targetXpuiSpa}" "${spaExisted}" || spaRollback=''
-      protected_restore_destination "${appBakRollback}" "${targetAppBak}" "${appBakExisted}" || appBakRollback=''
-      protected_restore_destination "${xpuiBakRollback}" "${targetXpuiBak}" "${xpuiBakExisted}" || xpuiBakRollback=''
-      protected_restore_destination "${infoRollback}" "${targetXpuiBak}.info" "${infoExisted}" || infoRollback=''
+      if [[ -z "${buildMode}" ]]; then
+        protected_restore_destination "${appBakRollback}" "${targetAppBak}" "${appBakExisted}" || appBakRollback=''
+        protected_restore_destination "${xpuiBakRollback}" "${targetXpuiBak}" "${xpuiBakExisted}" || xpuiBakRollback=''
+        protected_restore_destination "${infoRollback}" "${targetXpuiBak}.info" "${infoExisted}" || infoRollback=''
+      fi
     }
     protected_remove_files "${appFile}" "${spaFile}" "${appBakFile}" "${xpuiBakFile}" "${infoFile}"
     protected_remove_files "${appRollback}" "${spaRollback}" "${appBakRollback}" "${xpuiBakRollback}" "${infoRollback}"
@@ -1155,7 +1203,7 @@ protected_commit() (
   [[ -f "${spaReference}" ]] || spaReference="${targetXpuiBak}"
   protected_prepare_file "${appBinary}" "${targetAppBinary}" "${appReference}" appFile || return 1
   protected_prepare_file "${xpuiSpa}" "${targetXpuiSpa}" "${spaReference}" spaFile || return 1
-  [[ "${uninstall}" ]] || {
+  [[ -n "${uninstall}" || -n "${buildMode}" ]] || {
     [[ -e "${targetAppBak}" ]] && appBakReference="${targetAppBak}"
     [[ -e "${targetXpuiBak}" ]] && xpuiBakReference="${targetXpuiBak}"
     protected_prepare_file "${appBak}" "${targetAppBak}" "${appBakReference}" appBakFile || return 1
@@ -1166,23 +1214,27 @@ protected_commit() (
       protected_prepare_file "${xpuiBak}.info" "${targetXpuiBak}.info" "${infoReference}" infoFile || return 1
     }
   }
-  [[ "${platformType}" == "macOS" ]] || {
-    stop_client || return 1
+  if [[ "${platformType}" != "macOS" || -n "${buildMode}" ]]; then
+    # Ordinary macOS installs roll back the whole bundle. Staged builds
+    # replace only the two patched files and use the same rollback as Linux.
+    [[ -n "${buildMode}" ]] || stop_client || return 1
     [[ -e "${targetAppBinary}" ]] && appExisted='true'
     [[ -e "${targetXpuiSpa}" ]] && spaExisted='true'
-    [[ -e "${targetAppBak}" ]] && appBakExisted='true'
-    [[ -e "${targetXpuiBak}" ]] && xpuiBakExisted='true'
-    [[ -e "${targetXpuiBak}.info" ]] && infoExisted='true'
     protected_save_destination "${targetAppBinary}" appRollback &&
-      protected_save_destination "${targetXpuiSpa}" spaRollback &&
+      protected_save_destination "${targetXpuiSpa}" spaRollback || return 1
+    if [[ -z "${buildMode}" ]]; then
+      [[ -e "${targetAppBak}" ]] && appBakExisted='true'
+      [[ -e "${targetXpuiBak}" ]] && xpuiBakExisted='true'
+      [[ -e "${targetXpuiBak}.info" ]] && infoExisted='true'
       protected_save_destination "${targetAppBak}" appBakRollback &&
-      protected_save_destination "${targetXpuiBak}" xpuiBakRollback &&
-      protected_save_destination "${targetXpuiBak}.info" infoRollback || return 1
+        protected_save_destination "${targetXpuiBak}" xpuiBakRollback &&
+        protected_save_destination "${targetXpuiBak}.info" infoRollback || return 1
+    fi
     committing='true'
-  }
+  fi
   {
-    { [[ "${uninstall}" ]] || sudo_run mv -f -- "${appBakFile}" "${targetAppBak}"; } &&
-      { [[ "${uninstall}" ]] || sudo_run mv -f -- "${xpuiBakFile}" "${targetXpuiBak}"; } &&
+    { [[ -z "${appBakFile}" ]] || sudo_run mv -f -- "${appBakFile}" "${targetAppBak}"; } &&
+      { [[ -z "${xpuiBakFile}" ]] || sudo_run mv -f -- "${xpuiBakFile}" "${targetXpuiBak}"; } &&
       { [[ -z "${infoFile}" ]] || sudo_run mv -f -- "${infoFile}" "${targetXpuiBak}.info"; } &&
       sudo_run mv -f -- "${appFile}" "${targetAppBinary}" &&
       sudo_run mv -f -- "${spaFile}" "${targetXpuiSpa}"
@@ -1659,7 +1711,7 @@ macos_codesign() {
   client_check_paths "${bundlePath}" "${bundlePath}/Contents/MacOS/Spotify" \
     "${bundlePath}/Contents/Resources/Apps/xpui.spa" "${bundlePath}/Contents/MacOS/Spotify.bak" \
     "${bundlePath}/Contents/Resources/Apps/xpui.bak" "${bundlePath}/Contents/Resources/Apps/xpui.bak.info" || exit 1
-  [[ "${SPOTX_BUILD_MODE}" ]] || macos_check_bundle_links "${bundlePath}" || exit 1
+  macos_check_bundle_links "${bundlePath}" || exit 1
   sudo_run /usr/bin/xattr -cr "${bundlePath}" || {
     echo -e "\n${red}Error:${clr} Failed to clear Spotify security attributes. Exiting...\n" >&2
     exit 1
@@ -1811,6 +1863,7 @@ xpui_detect() {
 
 snapshot_check() {
   [[ ! -f "${xpuiJs}" && -f "${xpuiSnapshotJs}" ]] && {
+    [[ -z "${buildMode}" ]] || client_check_paths "${targetAppPath}" "${snapshotBinary}" || exit 1
     [[ "${debug}" ]] && printf "\xE2\x9C\x94\x20\x44\x65\x74\x65\x63\x74\x65\x64\x20\x53\x6E\x61\x70\x73\x68\x6F\x74${clr}\n"
     
     perl -e '
@@ -1895,12 +1948,16 @@ xpui_open() {
   }
   [[ "${versionFailed}" && -z "${forceVer+x}" || -z "${forceVer+x}" && "${debug}" && "${devMode}" && "${t}" ]] && {
     clientVer=$(perl -ne 'if (/[Vv]ersion[:=,\x22]{1,3}(1\.[0-9]+\.[0-9]+\.[0-9]+)\.g[0-9a-f]+/) { print $1; exit }' "${xpuiJs}")
-    [[ -z "${clientVer}" && "${debug}" && "${devMode}" && "${t}" ]] && {
-      echo -e "${red}Error:${clr} Empty client version\n" >&2
-      exit 1
-    }
     [[ -z "${clientVer}" ]] || detectedClientVer="${clientVer}"
     [[ -z "${clientVer}" ]] && {
+      if [[ -n "${buildMode}" ]]; then
+        printf '%s\n' "Error: Staged client version could not be detected. Supply its version with '-F'." >&2
+        exit 1
+      fi
+      [[ -n "${debug}" && -n "${devMode}" && -n "${t}" ]] && {
+        echo -e "${red}Error:${clr} Empty client version\n" >&2
+        exit 1
+      }
       clientVer="${sxbVer}"
       [[ "${platformType}" == "macOS" && "${legacyMac}" ]] && clientVer="${legacyMaxVer}"
       unknownVer='true'
@@ -1915,6 +1972,71 @@ xpui_open() {
     echo -e "\n${red}Error:${clr} Detected SpotX-Bash in client content. Backups were preserved. Reinstall client. Exiting...\n" >&2
     exit 1
   }
+}
+
+run_staged_prepare() {
+  local path plist archiveEntries
+  [[ "${installPath}" == /* ]] || installPath="${PWD}/${installPath}"
+  if [[ ! -d "${installPath}" || ! -w "${installPath}" ]] ||
+    ! installPath=$(cd -P -- "${installPath}" && pwd -P); then
+    printf '%s\n' "Error: '-P' must name an existing writable staged client directory." >&2
+    exit 1
+  fi
+  if [[ "${platformType}" == macOS ]]; then
+    macos_set_client_paths
+    [[ ! -L "${appPath}" ]] || {
+      printf '%s\n' 'Error: Staged Spotify.app cannot be a symlink.' >&2
+      exit 1
+    }
+  else
+    archVar='x86_64'
+    linux_set_client_paths
+  fi
+  xpui_set_paths
+  client_check_paths "${appPath}" "${appBinary}" "${xpuiSpa}" || exit 1
+  client_lock_acquire || exit 1
+  for path in "${appPath}" "${appBinary%/*}" "${xpuiPath}" "${appBinary}" "${xpuiSpa}"; do
+    [[ -e "${path}" && -w "${path}" ]] || {
+      printf 'Error: Staged client path must exist and be writable: %s\n' "${path}" >&2
+      exit 1
+    }
+  done
+  for path in "${appBak}" "${xpuiBak}" "${xpuiBak}.info"; do
+    [[ ! -e "${path}" && ! -L "${path}" ]] || {
+      printf 'Error: Use an original staged client. Existing backup was left in place: %s\n' "${path}" >&2
+      exit 1
+    }
+  done
+
+  detectedClientVer=''
+  if [[ -n "${forceVer+x}" ]]; then
+    [[ "${forceVer}" =~ ^1(\.[0-9]+){3}(\.g[0-9a-f]+)?$ ]] || {
+      printf '%s\n' "Error: '-F' must name a Spotify client version in SPOTX_BUILD_MODE." >&2
+      exit 1
+    }
+    clientVer="${forceVer%%.g*}"
+  elif [[ "${platformType}" == macOS ]]; then
+    plist="${appPath}/Contents/Info.plist"
+    client_check_paths "${appPath}" "${plist}" || exit 1
+    [[ ! -r "${plist}" ]] || detectedClientVer=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${plist}" 2>/dev/null)
+    [[ "${detectedClientVer}" =~ ^1(\.[0-9]+){3}(\.g[0-9a-f]+)?$ ]] || detectedClientVer=''
+    detectedClientVer="${detectedClientVer%%.g*}"
+    clientVer="${detectedClientVer}"
+  fi
+  [[ -n "${clientVer}" ]] || versionFailed='true'
+  final_setup_check
+  client_version_output
+  stagedInstall='true'
+  protected_stage_prepare
+  archiveEntries=$(unzip -Z -l "${xpuiSpa}") || {
+    printf '%s\n' 'Error: Could not read staged xpui.spa as a ZIP archive.' >&2
+    exit 1
+  }
+  if [[ "${archiveEntries}" =~ (^|$'\n')l ]]; then
+    printf '%s\n' 'Error: Staged xpui.spa contains a symbolic link.' >&2
+    exit 1
+  fi
+  xpui_open
 }
 
 run_core_start() {
@@ -1935,11 +2057,17 @@ run_core_start() {
     printf "\xE2\x9C\x94\x20\x43\x72\x65\x61\x74\x65\x64\x20\x62\x61\x63\x6B\x75\x70\n"
     [[ "${xpuiTempCreated}" ]] || xpui_open
   }
-  (($(ver "${clientVer}") > $(ver "1.2.56.9999"))) && vendorXpuiJs="${xpuiJs}"
 }
 
 run_patches() {
-  local patchMatches
+  local patchMatches clientVersionCode vendorSplitVersionCode
+  clientVersionCode=$(ver "${clientVer}") || patch_failed 'client version'
+  vendorSplitVersionCode=$(ver '1.2.56.9999') || patch_failed 'vendor layout version'
+  if ((clientVersionCode > vendorSplitVersionCode)); then
+    # perlVar resolves this variable by name from the patch table.
+    # shellcheck disable=SC2034
+    vendorXpuiJs="${xpuiJs}"
+  fi
   perlVar "${aoEx[@]}"
   perlVar "${naEx[@]}"
   [[ "${paidPremium}" ]] && printf "\xE2\x9C\x94\x20\x44\x65\x74\x65\x63\x74\x65\x64\x20\x70\x72\x65\x6D\x69\x75\x6D\x2D\x74\x69\x65\x72\x20\x70\x6C\x61\x6E\n" || {
@@ -1990,13 +2118,11 @@ run_patches() {
   }
 }
 
-run_finish() {
+xpui_pack() {
   local spaTemp
   spaTempDir=$(mktemp -d "${xpuiPath}/.spotx-spa.XXXXXXXX") || {
-    uninstall_spotx && \
-      echo -e "\n${red}Error:${clr} Failed to create temporary SPA directory. Original client restored.\n" >&2 || \
-      echo -e "\n${red}Error:${clr} Failed to create temporary SPA directory or restore client. Backups were preserved.\n" >&2
-    exit 1
+    echo -e "\n${red}Error:${clr} Failed to create temporary SPA directory." >&2
+    return 1
   }
   spaTemp="${spaTempDir}/xpui.spa"
   printf '\n//# SpotX was here\n' >> "${xpuiJs}" &&
@@ -2006,18 +2132,29 @@ run_finish() {
     xpui_remove_dir &&
     mv -f "${spaTemp}" "${xpuiSpa}" || {
     rm -rf "${spaTempDir}" 2>/dev/null
-    uninstall_spotx && {
-      echo -e "\n${red}Error:${clr} Failed to repackage client." >&2
-      echo -e "Original client restored.\n" >&2
-    } || {
-      echo -e "\n${red}Error:${clr} Failed to repackage or restore client." >&2
-      echo -e "Backups were preserved.\n" >&2
-    }
-    exit 1
+    echo -e "\n${red}Error:${clr} Failed to repackage client." >&2
+    return 1
   }
   rm -rf "${spaTempDir}" 2>/dev/null
   [[ ! -d "${spaTempDir}" ]] && unset spaTempDir
   unset xpuiTempCreated
+}
+
+run_finish() {
+  xpui_pack || {
+    [[ -n "${buildMode}" ]] || {
+      uninstall_spotx && printf '%s\n' 'Original client restored.' >&2 ||
+        printf '%s\n' 'Could not restore the client. Backups were preserved.' >&2
+    }
+    exit 1
+  }
+  if [[ -n "${buildMode}" ]]; then
+    protected_commit || {
+      printf '%s\n' 'Error: Failed to commit staged patch.' >&2
+      exit 1
+    }
+    return 0
+  fi
   [[ "${platformType}" != Linux ]] || \
     client_backup_record_update "${appPath}" "${appBak}" "${xpuiBak}" || exit 1
   [[ "${stagedInstall}" ]] && {
@@ -2404,11 +2541,15 @@ premiumExpEx=(
 trap cleanup_temp_dirs EXIT
 trap 'exit 130' HUP INT TERM
 
-run_prepare
-run_uninstall_check
-run_interactive_check
-run_install_check
-run_core_start
+if [[ -n "${buildMode}" ]]; then
+  run_staged_prepare
+else
+  run_prepare
+  run_uninstall_check
+  run_interactive_check
+  run_install_check
+  run_core_start
+fi
 run_patches
 run_finish
 
