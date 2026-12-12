@@ -77,6 +77,20 @@ Run `bash spotx-snap.sh --help` for additional Snap options or see the [FAQ](htt
 
 Nix users on x86_64 Linux or Apple Silicon macOS should use [SpotX-Nix](https://github.com/SpotX-Official/SpotX-Nix), which applies SpotX-Bash while building the Spotify package without modifying the Nix store. It supports NixOS, nix-darwin, Home Manager, and configurations with or without flakes. Intel macOS users should continue using regular SpotX-Bash.
 
+### Patching a staged client
+
+Package builders can patch a writable copy of an unpacked Spotify client:
+
+```sh
+SPOTX_BUILD_MODE=true bash spotx.sh -P "$staging_dir" --noexp
+```
+
+Pass exactly one `-P`. On Linux it must contain `spotify` and `Apps/xpui.spa`. On macOS it must contain a real `Spotify.app` directory. Start with an original client without SpotX backups. If the version cannot be read from the staged client, pass it with `-F <version>`.
+
+Staged mode runs noninteractively and patches the selected executable and SPA in place. It uses temporary rollback copies during replacement and leaves the output free of installer backups. The caller handles packaging, installation and any final macOS signing.
+
+Use patch options such as `--noexp`, `--premium` and `--devmode`. Staged mode rejects installation, restore, cache clearing, interactive and early-exit options. It always skips codesigning and extended attribute clearing. Existing build commands may still pass `-S` or `--skipcodesign`.
+
 ### Options:
 <details>
   <summary>Click to expand!</summary>
